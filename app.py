@@ -1,42 +1,52 @@
+
 import os
 import json
 import time
+import re
 from datetime import datetime
 from pathlib import Path
-from langchain_huggingface import ChatHuggingFace,HuggingFaceEndpoint
+
 import streamlit as st
-from dotenv import load_dotenv
-load_dotenv()
-import re
-
-
-HF_TOKEN = os.getenv("HUGGINGFACEHUB_API_KEY")
-
-if not HF_TOKEN:
-    HF_TOKEN = st.secrets.get("HUGGINGFACEHUB_API_KEY")
-    
-# ..................
-# ADD THESE IMPORTS
 import streamlit.components.v1 as components
+
+from dotenv import load_dotenv
+from langchain_groq import ChatGroq
 from streamlit_mic_recorder import speech_to_text
-# ..................
 
-st.set_page_config(page_title="MockMate AI", page_icon="🎤", layout="centered")
+load_dotenv()
 
-# -----------------------------
-# Configuration
-# -----------------------------
-client = HuggingFaceEndpoint(
-    repo_id="openai/gpt-oss-120b",
-    task="text-generation",
-    max_new_tokens=500,
-    temperature=0.2,
-     huggingfacehub_api_token=HF_TOKEN
+st.set_page_config(
+    page_title="MockMate AI",
+    page_icon="🎤",
+    layout="centered"
 )
 
-MODEL = ChatHuggingFace(llm=client)
+# -----------------------------
+# Configuration: Groq API
+# -----------------------------
 
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
 
+if not GROQ_API_KEY:
+    try:
+        GROQ_API_KEY = st.secrets.get("GROQ_API_KEY", "")
+    except (FileNotFoundError, KeyError):
+        GROQ_API_KEY = ""
+
+if not GROQ_API_KEY:
+    st.error("Groq API key is missing. Please configure GROQ_API_KEY in Streamlit Secrets.")
+    st.stop()
+
+MODEL = ChatGroq(
+    model="openai/gpt-oss-120b",
+    temperature=0.2,
+    max_tokens=500,
+    api_key=GROQ_API_KEY
+)
+
+# -----------------------------
+# Interview Questions
+# -----------------------------
 
 QUESTIONS = [
     "Tell me about yourself and the kind of role you are targeting.",
@@ -46,6 +56,9 @@ QUESTIONS = [
     "Do you have any questions for the interviewer?"
 ]
 
+# -----------------------------
+# AI Interviewer Instructions
+# -----------------------------
 
 SYSTEM = """
 You are MockMate AI, an AI interviewer helping college students practice interviews.
@@ -90,10 +103,17 @@ NEXT TIP:
 <one specific actionable tip>
 """
 
-# ADD THIS FUNCTION (place below SYSTEM)....................................
+# -----------------------------
+# Text-to-Speech
+# -----------------------------
 
 def speak_text(text):
-    safe_text = text.replace("\\", "\\\\").replace("`", "\\`").replace("$", "\\$")
+    safe_text = (
+        text.replace("\\", "\\\\")
+        .replace("`", "\\`")
+        .replace("$", "\\$")
+    )
+
     components.html(
         f"""
         <script>
@@ -108,23 +128,40 @@ def speak_text(text):
         height=0,
     )
 
-
+# -----------------------------
+# AI Call using Groq
+# -----------------------------
 
 def ai_call(prompt: str) -> str:
-    response = MODEL.invoke([
-        ("system", SYSTEM),
-        ("human", prompt)
-    ])
+    try:
+        response = MODEL.invoke([
+            ("system", SYSTEM),
+            ("human", prompt)
+        ])
 
-    return response.content
+        return str(response.content)
+
+    except Exception as e:
+        st.error("MockMate AI could not generate feedback.")
+        st.warning(
+            "Please check your Groq API key, model availability, "
+            "API usage limits, and internet connection."
+        )
+        st.caption(f"Technical error: {str(e)}")
+        st.stop()
+
+# -----------------------------
+# Score Extraction
+# -----------------------------
 
 def parse_score(text):
     m = re.search(r"SCORE:\s*(\d+(?:\.\d+)?)", text, re.I)
     return float(m.group(1)) if m else None
 
 # -----------------------------
-# Session state
+# Session State
 # -----------------------------
+
 defaults = {
     "started": False,
     "q_index": 0,
@@ -134,56 +171,105 @@ defaults = {
     "finished": False,
     "role": "Software / AI-ML Engineer",
 }
+
 for k, v in defaults.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
 # -----------------------------
-# Header / avatar
+# Header / Avatar
 # -----------------------------
+
 st.markdown(
     """
     <style>
     .avatar {
-        width: 105px; height: 105px; border-radius: 50%;
-        margin: 0 auto 10px auto; display:flex; align-items:center;
-        justify-content:center; font-size:58px;
+        width: 105px;
+        height: 105px;
+        border-radius: 50%;
+        margin: 0 auto 10px auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 58px;
         border: 3px solid #1f4b73;
         background: #eaf3fb;
     }
-    .center { text-align:center; }
-    .small { color:#667085; font-size:13px; }
+    .center {
+        text-align: center;
+    }
+    .small {
+        color: #667085;
+        font-size: 13px;
+    }
     </style>
     """,
     unsafe_allow_html=True
 )
 
-st.markdown('<div class="avatar">🤖</div>', unsafe_allow_html=True)
-st.markdown('<div class="center"><h1>Practice interviews with an AI interviewer</h1><p>Practice interviews with an AI interviewer — then get instant, structured feedback.</p></div>', unsafe_allow_html=True)
-st.info("You are interacting with an AI, not a human interviewer. Do not enter confidential or sensitive personal information.")
+st.markdown(
+    '<div class="avatar">🤖</div>',
+    unsafe_allow_html=True
+)
+
+st.markdown(
+    '<div class="center"><h1>Practice interviews with an AI interviewer</h1>'
+    '<p>Practice interviews with an AI interviewer — then get instant, structured feedback.</p></div>',
+    unsafe_allow_html=True
+)
+
+st.info(
+    "You are interacting with an AI, not a human interviewer. "
+    "Do not enter confidential or sensitive personal information."
+)
+
+# -----------------------------
+# Start Interview
+# -----------------------------
 
 if not st.session_state.started and not st.session_state.finished:
+
     st.subheader("Start a 5-question practice interview")
+
     st.session_state.role = st.selectbox(
         "Target role",
-        ["Software / AI-ML Engineer", "Data Engineer", "Data Scientist", "Product / Tech Intern", "Other"],
+        [
+            "Software / AI-ML Engineer",
+            "Data Engineer",
+            "Data Scientist",
+            "Product / Tech Intern",
+            "Other"
+        ],
         index=0
     )
-    st.write("**How it works:** The avatar asks one question at a time. You answer, receive feedback, and continue.")
+
+    st.write(
+        "**How it works:** The avatar asks one question at a time. "
+        "You answer, receive feedback, and continue."
+    )
+
     if st.button("🚀 Start Interview", use_container_width=True):
         st.session_state.started = True
         st.session_state.start_time = time.time()
         st.rerun()
 
+# -----------------------------
+# Interview in Progress
+# -----------------------------
+
 elif st.session_state.started and not st.session_state.finished:
+
     idx = st.session_state.q_index
     question = QUESTIONS[idx]
 
-    st.progress((idx + 1 )/ len(QUESTIONS))
-    st.caption(f"Question {idx+1} of {len(QUESTIONS)} • Target role: {st.session_state.role}")
-    # st.markdown(f"### 🤖 Interviewer")
-    # st.write(question)
-    col1, col2 = st.columns([10,1])
+    st.progress((idx + 1) / len(QUESTIONS))
+
+    st.caption(
+        f"Question {idx + 1} of {len(QUESTIONS)} "
+        f"• Target role: {st.session_state.role}"
+    )
+
+    col1, col2 = st.columns([10, 1])
 
     with col1:
         st.markdown("### 🤖 MockMate AI")
@@ -192,8 +278,11 @@ elif st.session_state.started and not st.session_state.finished:
     with col2:
         if st.button("🔊", key=f"q_speak_{idx}"):
             speak_text(question)
-            # ......................................change apply.........................................
-    # 🎙️ Voice input + ⌨️ Text input
+
+    # -------------------------
+    # Voice Input
+    # -------------------------
+
     st.write("Your answer")
 
     spoken_text = speech_to_text(
@@ -204,9 +293,12 @@ elif st.session_state.started and not st.session_state.finished:
         key=f"stt_{idx}"
     )
 
-    # Put spoken answer into the text box
     if spoken_text:
         st.session_state[f"answer_{idx}"] = spoken_text
+
+    # -------------------------
+    # Text Input
+    # -------------------------
 
     answer = st.text_area(
         "Type or edit your answer",
@@ -214,43 +306,71 @@ elif st.session_state.started and not st.session_state.finished:
         height=170,
         placeholder="Type your answer or click 🎙️ Speak..."
     )
-  
 
-    if st.button("Submit answer", type="primary", use_container_width=True):
+    # -------------------------
+    # Submit Answer
+    # -------------------------
+
+    if st.button(
+        "Submit answer",
+        type="primary",
+        use_container_width=True
+    ):
+
         if not answer.strip():
+
             st.warning("Please enter an answer before submitting.")
+
         else:
+
             with st.spinner("MockMate AI is evaluating your answer..."):
+
                 feedback = ai_call(
                     f"""Target role: {st.session_state.role}
+
 Question: {question}
+
 Candidate answer:
 {answer}
+
 Evaluate the answer for this specific question."""
                 )
+
             st.session_state.answers.append({
                 "question": question,
                 "answer": answer,
                 "timestamp": datetime.now().isoformat(timespec="seconds")
             })
+
             st.session_state.feedback.append(feedback)
 
             if idx == len(QUESTIONS) - 1:
+
                 st.session_state.finished = True
                 st.session_state.started = False
+
             else:
+
                 st.session_state.q_index += 1
+
             st.rerun()
 
+    # -------------------------
+    # Latest Feedback
+    # -------------------------
+
     if st.session_state.feedback:
+
         st.divider()
         st.subheader("Latest feedback")
+
         latest = st.session_state.feedback[-1]
         score = parse_score(latest)
+
         if score is not None:
             st.metric("Answer score", f"{score:.0f}/10")
-        # st.markdown(latest)
-        col1, col2 = st.columns([10,1])
+
+        col1, col2 = st.columns([10, 1])
 
         with col1:
             st.markdown(latest)
@@ -258,35 +378,83 @@ Evaluate the answer for this specific question."""
         with col2:
             if st.button("🔊", key=f"f_speak_{idx}"):
                 speak_text(latest)
-                # .....................change apply...........................
+
+# -----------------------------
+# Interview Completed
+# -----------------------------
 
 else:
+
     st.success("Interview complete 🎉")
+
     st.subheader("Your practice summary")
 
-    scores = [parse_score(x) for x in st.session_state.feedback]
-    scores = [x for x in scores if x is not None]
-    if scores:
-        st.metric("Average score", f"{sum(scores)/len(scores):.1f}/10")
+    scores = [
+        parse_score(x)
+        for x in st.session_state.feedback
+    ]
 
-    st.write(f"**Questions completed:** {len(st.session_state.answers)}")
+    scores = [x for x in scores if x is not None]
+
+    if scores:
+        st.metric(
+            "Average score",
+            f"{sum(scores) / len(scores):.1f}/10"
+        )
+
+    st.write(
+        f"**Questions completed:** {len(st.session_state.answers)}"
+    )
+
     if st.session_state.start_time:
-        mins = max(1, round((time.time() - st.session_state.start_time) / 60))
+
+        mins = max(
+            1,
+            round((time.time() - st.session_state.start_time) / 60)
+        )
+
         st.write(f"**Approx. session time:** {mins} min")
 
-    for i, (a, f) in enumerate(zip(st.session_state.answers, st.session_state.feedback), 1):
+    # -------------------------
+    # Individual Question Review
+    # -------------------------
+
+    for i, (a, f) in enumerate(
+        zip(st.session_state.answers, st.session_state.feedback),
+        1
+    ):
+
         with st.expander(f"Question {i}"):
+
             st.write("**Your answer:**")
             st.write(a["answer"])
+
             st.write("**AI feedback:**")
             st.markdown(f)
 
+    # -------------------------
+    # Product Feedback
+    # -------------------------
+
     st.divider()
     st.subheader("Quick product feedback")
-    usefulness = st.slider("How useful was this practice?", 1, 5, 4)
-    repeat_intent = st.selectbox("Would you use it again?", ["Definitely", "Probably", "Not sure", "No"])
-    comments = st.text_area("What should we improve?")
+
+    usefulness = st.slider(
+        "How useful was this practice?",
+        1, 5, 4
+    )
+
+    repeat_intent = st.selectbox(
+        "Would you use it again?",
+        ["Definitely", "Probably", "Not sure", "No"]
+    )
+
+    comments = st.text_area(
+        "What should we improve?"
+    )
+
     if st.button("Save feedback"):
+
         record = {
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "role": st.session_state.role,
@@ -295,14 +463,32 @@ else:
             "would_use_again": repeat_intent,
             "comments": comments,
         }
+
         out = Path("feedback.jsonl")
+
         with out.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            f.write(
+                json.dumps(record, ensure_ascii=False) + "\n"
+            )
+
         st.success("Thanks — your feedback was recorded for this MVP session.")
 
-    if st.button("🔄 Try another interview", use_container_width=True):
+    # -------------------------
+    # Restart Interview
+    # -------------------------
+
+    if st.button(
+        "🔄 Try another interview",
+        use_container_width=True
+    ):
+
         for k, v in defaults.items():
             st.session_state[k] = v
+
         st.rerun()
 
-st.caption("You are MockMate  AI • MVP built for product validation")
+# -----------------------------
+# Footer
+# -----------------------------
+
+st.caption("You are MockMate AI • MVP built for product validation")
