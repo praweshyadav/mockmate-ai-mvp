@@ -1,4 +1,4 @@
 streamlit
 python-dotenv
-langchain-huggingface
+langchain-groq
 streamlit-mic-recorder
